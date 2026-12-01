@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: electron_nfc_flutter
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Buat platform android/ios
+        run: flutter create --org id.electron --project-name electron_nfc_kit --platforms=android,ios .
+      - name: Terapkan konfigurasi NFC
+        run: python3 tools/apply_platform_config.py
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: electron-nfc-kit-debug-apk
+          path: electron_nfc_flutter/build/app/outputs/flutter-apk/app-debug.apk
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Buat platform android/ios
+        run: flutter create --org id.electron --project-name electron_nfc_kit --platforms=android,ios .
+      - name: Terapkan konfigurasi NFC
+        run: python3 tools/apply_platform_config.py
+      - run: flutter pub get
+      - name: Build iOS tanpa signing
+        run: flutter build ios --no-codesign --debug
