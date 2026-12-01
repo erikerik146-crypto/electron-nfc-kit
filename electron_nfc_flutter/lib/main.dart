@@ -36,13 +36,19 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
-  static const _pages = [ReadPage(), WritePage(), ToolsPage()];
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Electron NFC Kit')),
-      body: IndexedStack(index: _index, children: _pages),
+      body: IndexedStack(
+        index: _index,
+        children: [
+          // Scan otomatis hanya berjalan saat tab Baca terlihat.
+          ReadPage(active: _index == 0),
+          const WritePage(),
+          const ToolsPage(),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),

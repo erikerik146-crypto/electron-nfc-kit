@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_nfc_kit/flutter_nfc_kit.dart';
 import 'package:ndef/ndef.dart' as ndef;
 
@@ -64,6 +65,101 @@ class TagReport {
 class NfcService {
   static bool get supportsMifareClassic => Platform.isAndroid;
 
+  // ------------------------------------------------------ scan otomatis
+
+  /// Android bisa terus mendengarkan tag selama tab Baca terbuka.
+  /// iOS selalu menampilkan sheet sistem, jadi tetap lewat tombol.
+  static bool get autoScanSupported => Platform.isAndroid;
+
+  /// FLAG_READER_NO_PLATFORM_SOUNDS: matikan bunyi bawaan sistem; kita
+  /// ganti dengan satu bunyi klik dan getar sendiri saat tag terbaca.
+  static const int _noSoundFlag = 0x100;
+
+  static bool _autoOn = false;
+  static Future<void>? _autoTask;
+
+  static void _feedback() {
+    HapticFeedback.mediumImpact();
+    SystemSound.play(SystemSoundType.click);
+  }
+
+  /// Hentikan scan otomatis dan tunggu polling yang sedang berjalan selesai.
+  static Future<void> stopAuto() async {
+    _autoOn = false;
+    final t = _autoTask;
+    if (t != null) await t;
+  }
+
+  static Future<void> startAuto({
+    required void Function(TagReport report) onTag,
+    required void Function(String status) onStatus,
+    bool dumpClassic = false,
+  }) async {
+    if (!autoScanSupported || _autoOn) return;
+    _autoOn = true;
+    final prev = _autoTask;
+    if (prev != null) await prev;
+    if (!_autoOn) return;
+    _autoTask = _autoLoop(onTag, onStatus, dumpClassic)
+        .whenComplete(() => _autoTask = null);
+  }
+
+  static Future<void> _autoLoop(
+    void Function(TagReport) onTag,
+    void Function(String) onStatus,
+    bool dumpClassic,
+  ) async {
+    String? lastUid;
+    var lastAt = DateTime.fromMillisecondsSinceEpoch(0);
+    var lastStatus = '';
+    void status(String s) {
+      if (s != lastStatus) {
+        lastStatus = s;
+        onStatus(s);
+      }
+    }
+
+    while (_autoOn) {
+      try {
+        final a = await FlutterNfcKit.nfcAvailability;
+        if (a != NFCAvailability.available) {
+          status(a == NFCAvailability.not_supported
+              ? 'Perangkat ini tidak punya NFC.'
+              : 'NFC mati. Aktifkan NFC di Pengaturan, lalu kembali ke aplikasi.');
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        status('');
+        final tag = await FlutterNfcKit.poll(
+          timeout: const Duration(seconds: 2),
+          androidReaderModeFlags: _noSoundFlag,
+        );
+        try {
+          final report = await _buildReport(tag, dumpClassic: dumpClassic);
+          final now = DateTime.now();
+          // Tag yang sama masih menempel: jangan tampilkan/bunyi berulang.
+          final fresh = tag.id != lastUid ||
+              now.difference(lastAt) > const Duration(seconds: 5);
+          lastUid = tag.id;
+          lastAt = now;
+          if (fresh && _autoOn) {
+            _feedback();
+            onTag(report);
+          }
+        } finally {
+          await FlutterNfcKit.finish();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      } catch (_) {
+        // Timeout 2 detik tanpa tag adalah hal normal; ulangi.
+        try {
+          await FlutterNfcKit.finish();
+        } catch (_) {}
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- dasar
 
   static Future<void> _ensureAvailable() async {
@@ -80,14 +176,17 @@ class NfcService {
     String prompt,
     Future<T> Function(NFCTag tag) action,
   ) async {
+    await stopAuto();
     await _ensureAvailable();
     final tag = await FlutterNfcKit.poll(
       timeout: const Duration(seconds: 30),
       iosAlertMessage: prompt,
+      androidReaderModeFlags: _noSoundFlag,
     );
     try {
       final result = await action(tag);
       await FlutterNfcKit.finish(iosAlertMessage: 'Selesai');
+      _feedback();
       return result;
     } catch (e) {
       await FlutterNfcKit.finish(iosErrorMessage: 'Gagal');
@@ -166,7 +265,11 @@ class NfcService {
   // ------------------------------------------------------------------ baca
 
   static Future<TagReport> read({bool dumpClassic = false}) =>
-      _session('Dekatkan ke tag NFC', (tag) async {
+      _session('Dekatkan ke tag NFC',
+          (tag) => _buildReport(tag, dumpClassic: dumpClassic));
+
+  static Future<TagReport> _buildReport(NFCTag tag,
+      {bool dumpClassic = false}) async {
         var records = <ndef.NDEFRecord>[];
         if (tag.ndefAvailable == true) {
           records = await FlutterNfcKit.readNDEFRecords();
@@ -210,7 +313,7 @@ class NfcService {
             config: config,
             counter: counter,
             ndefUsed: used);
-      });
+  }
 
   /// MIFARE Classic hanya bisa di Android (iOS tidak membukanya).
   static Future<List<String>> _dumpClassic() async {

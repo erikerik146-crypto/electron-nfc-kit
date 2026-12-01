@@ -6,16 +6,70 @@ import '../nfc_service.dart';
 import '../report.dart';
 
 class ReadPage extends StatefulWidget {
-  const ReadPage({super.key});
+  const ReadPage({super.key, this.active = true});
+
+  /// True bila tab Baca sedang terlihat. Scan otomatis hanya jalan saat itu.
+  final bool active;
+
   @override
   State<ReadPage> createState() => _ReadPageState();
 }
 
-class _ReadPageState extends State<ReadPage> {
+class _ReadPageState extends State<ReadPage> with WidgetsBindingObserver {
   TagReport? _report;
   String? _error;
+  String _nfcStatus = '';
   bool _busy = false;
+  bool _foreground = true;
   bool _dumpClassic = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncAuto();
+  }
+
+  @override
+  void didUpdateWidget(ReadPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _syncAuto();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncAuto();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    NfcService.stopAuto();
+    super.dispose();
+  }
+
+  /// Nyalakan scan otomatis hanya saat tab terlihat, app di depan, dan tidak
+  /// ada operasi manual yang berjalan. Selain itu hentikan.
+  void _syncAuto() {
+    if (widget.active && _foreground && !_busy) {
+      NfcService.startAuto(
+        dumpClassic: _dumpClassic,
+        onTag: (r) {
+          if (!mounted) return;
+          setState(() {
+            _report = r;
+            _error = null;
+          });
+        },
+        onStatus: (s) {
+          if (mounted) setState(() => _nfcStatus = s);
+        },
+      );
+    } else {
+      NfcService.stopAuto();
+    }
+  }
 
   Future<void> _scan() async {
     setState(() {
@@ -28,7 +82,10 @@ class _ReadPageState extends State<ReadPage> {
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _syncAuto();
+      }
     }
   }
 
@@ -44,37 +101,66 @@ class _ReadPageState extends State<ReadPage> {
     final r = _report;
     final chip = r?.chip;
     final cfg = r?.config;
+    final scheme = Theme.of(context).colorScheme;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (NfcService.autoScanSupported && _nfcStatus.isNotEmpty)
+          Card(
+            color: scheme.errorContainer,
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(children: [
+                Icon(Icons.nfc, color: scheme.onErrorContainer),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(_nfcStatus,
+                      style: TextStyle(color: scheme.onErrorContainer)),
+                ),
+              ]),
+            ),
+          ),
+        if (NfcService.autoScanSupported && _nfcStatus.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Text('Dekatkan tag ke belakang HP, terbaca otomatis.'),
+          ),
         FilledButton.icon(
           onPressed: _busy ? null : _scan,
           icon: const Icon(Icons.nfc),
-          label: Text(_busy ? 'Menunggu tag...' : 'Scan tag'),
+          label: Text(_busy
+              ? 'Menunggu tag...'
+              : (NfcService.autoScanSupported ? 'Scan manual' : 'Scan tag')),
         ),
         if (NfcService.supportsMifareClassic)
           SwitchListTile(
             title: const Text('Dump MIFARE Classic (key default)'),
             subtitle: const Text('Hanya Android'),
             value: _dumpClassic,
-            onChanged: (v) => setState(() => _dumpClassic = v),
+            onChanged: (v) async {
+              setState(() => _dumpClassic = v);
+              await NfcService.stopAuto();
+              _syncAuto();
+            },
           ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 12),
-            child: Text(_error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            child: Text(_error!, style: TextStyle(color: scheme.error)),
           ),
         if (r != null) ...[
           const SizedBox(height: 16),
           _Section('Info tag', [
             _row('Standar', r.tag.standard),
             _row('UID', formatUid(r.tag.id)),
-            _row('ATQA', r.tag.atqa == null ? null : formatHexSpaced(r.tag.atqa!)),
+            _row('ATQA',
+                r.tag.atqa == null ? null : formatHexSpaced(r.tag.atqa!)),
             _row('SAK', r.tag.sak),
             _row('NDEF', r.tag.ndefAvailable == true ? 'Ya' : 'Tidak'),
             _row('Bisa ditulis', r.tag.ndefWritable?.toString()),
-            _row('Kapasitas NDEF',
+            _row(
+                'Kapasitas NDEF',
                 r.tag.ndefCapacity == null
                     ? null
                     : '${r.ndefUsed ?? 0} / ${r.tag.ndefCapacity} byte'),
@@ -86,8 +172,11 @@ class _ReadPageState extends State<ReadPage> {
               _row('Vendor', hex2(chip.vendor)),
               _row('GET_VERSION', formatHexSpaced(toHex(chip.raw))),
               _row('Versi', chip.versionText),
-              _row('Tanda tangan NXP',
-                  chip.isNxp ? 'Belum diverifikasi' : 'Tidak valid (bukan chip NXP)'),
+              _row(
+                  'Tanda tangan NXP',
+                  chip.isNxp
+                      ? 'Belum diverifikasi'
+                      : 'Tidak valid (bukan chip NXP)'),
               if (cfg != null) ...[
                 _row('AUTH0', hex2(cfg.auth0)),
                 _row('ACCESS', hex2(cfg.access)),
