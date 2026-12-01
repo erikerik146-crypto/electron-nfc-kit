@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'nfc_service.dart';
 import 'pages/read_page.dart';
 import 'pages/tools_page.dart';
 import 'pages/write_page.dart';
@@ -34,20 +35,47 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    NfcService.latest.addListener(_onTag);
+    NfcService.startAuto();
+  }
+
+  @override
+  void dispose() {
+    NfcService.latest.removeListener(_onTag);
+    WidgetsBinding.instance.removeObserver(this);
+    NfcService.stopAuto();
+    super.dispose();
+  }
+
+  /// Tag yang di-tap tanpa operasi menunggu langsung ditampilkan di tab Baca,
+  /// seperti aplikasi Electron NFC Kit bawaan.
+  void _onTag() {
+    if (mounted && _index != 0) setState(() => _index = 0);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      NfcService.startAuto();
+    } else if (state == AppLifecycleState.paused) {
+      NfcService.stopAuto();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Electron NFC Kit')),
       body: IndexedStack(
         index: _index,
-        children: [
-          // Scan otomatis hanya berjalan saat tab Baca terlihat.
-          ReadPage(active: _index == 0),
-          const WritePage(),
-          const ToolsPage(),
-        ],
+        children: const [ReadPage(), WritePage(), ToolsPage()],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,

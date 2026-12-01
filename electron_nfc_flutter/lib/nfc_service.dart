@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_nfc_kit/flutter_nfc_kit.dart';
 import 'package:ndef/ndef.dart' as ndef;
@@ -8,6 +10,12 @@ import 'package:ndef/ndef.dart' as ndef;
 import 'builders.dart';
 import 'report.dart';
 import 'type2.dart';
+
+class _Job {
+  _Job(this.action);
+  final Future<Object?> Function(NFCTag tag) action;
+  final Completer<Object?> done = Completer<Object?>();
+}
 
 class NfcException implements Exception {
   NfcException(this.message);
@@ -67,9 +75,21 @@ class NfcService {
 
   // ------------------------------------------------------ scan otomatis
 
-  /// Android bisa terus mendengarkan tag selama tab Baca terbuka.
+  /// Android: reader mode menyala terus selama app di depan, di semua tab.
+  /// Tag yang di-tap tidak pernah jatuh ke dialog sistem "Buka apl untuk
+  /// memproses tag?". Bila ada operasi menunggu (tulis, password, dll.) tag
+  /// dipakai untuk operasi itu; bila tidak, tag dibaca dan hasilnya ditampilkan.
   /// iOS selalu menampilkan sheet sistem, jadi tetap lewat tombol.
   static bool get autoScanSupported => Platform.isAndroid;
+
+  /// Laporan tag terakhir yang terbaca otomatis.
+  static final ValueNotifier<TagReport?> latest = ValueNotifier(null);
+
+  /// Pesan status (mis. "NFC mati"). Kosong bila siap.
+  static final ValueNotifier<String> status = ValueNotifier('');
+
+  /// Aktifkan dump MIFARE Classic pada pembacaan otomatis.
+  static bool dumpClassic = false;
 
   /// FLAG_READER_NO_PLATFORM_SOUNDS: matikan bunyi bawaan sistem; kita
   /// ganti dengan satu bunyi klik dan getar sendiri saat tag terbaca.
@@ -77,75 +97,76 @@ class NfcService {
 
   static bool _autoOn = false;
   static Future<void>? _autoTask;
+  static _Job? _pending;
 
   static void _feedback() {
     HapticFeedback.mediumImpact();
     SystemSound.play(SystemSoundType.click);
   }
 
-  /// Hentikan scan otomatis dan tunggu polling yang sedang berjalan selesai.
   static Future<void> stopAuto() async {
     _autoOn = false;
     final t = _autoTask;
     if (t != null) await t;
   }
 
-  static Future<void> startAuto({
-    required void Function(TagReport report) onTag,
-    required void Function(String status) onStatus,
-    bool dumpClassic = false,
-  }) async {
+  static Future<void> startAuto() async {
     if (!autoScanSupported || _autoOn) return;
     _autoOn = true;
     final prev = _autoTask;
     if (prev != null) await prev;
     if (!_autoOn) return;
-    _autoTask = _autoLoop(onTag, onStatus, dumpClassic)
-        .whenComplete(() => _autoTask = null);
+    _autoTask = _autoLoop().whenComplete(() => _autoTask = null);
   }
 
-  static Future<void> _autoLoop(
-    void Function(TagReport) onTag,
-    void Function(String) onStatus,
-    bool dumpClassic,
-  ) async {
+  static void _setStatus(String s) {
+    if (status.value != s) status.value = s;
+  }
+
+  static Future<void> _autoLoop() async {
     String? lastUid;
     var lastAt = DateTime.fromMillisecondsSinceEpoch(0);
-    var lastStatus = '';
-    void status(String s) {
-      if (s != lastStatus) {
-        lastStatus = s;
-        onStatus(s);
-      }
-    }
 
     while (_autoOn) {
       try {
         final a = await FlutterNfcKit.nfcAvailability;
         if (a != NFCAvailability.available) {
-          status(a == NFCAvailability.not_supported
+          _setStatus(a == NFCAvailability.not_supported
               ? 'Perangkat ini tidak punya NFC.'
               : 'NFC mati. Aktifkan NFC di Pengaturan, lalu kembali ke aplikasi.');
           await Future<void>.delayed(const Duration(seconds: 2));
           continue;
         }
-        status('');
+        _setStatus('');
         final tag = await FlutterNfcKit.poll(
           timeout: const Duration(seconds: 2),
           androidReaderModeFlags: _noSoundFlag,
         );
+        final now = DateTime.now();
         try {
-          final report = await _buildReport(tag, dumpClassic: dumpClassic);
-          final now = DateTime.now();
-          // Tag yang sama masih menempel: jangan tampilkan/bunyi berulang.
-          final fresh = tag.id != lastUid ||
-              now.difference(lastAt) > const Duration(seconds: 5);
+          final job = _pending;
+          if (job != null) {
+            // Ada operasi yang menunggu: pakai tag ini untuk operasi itu.
+            _pending = null;
+            try {
+              final r = await job.action(tag);
+              _feedback();
+              job.done.complete(r);
+            } catch (e) {
+              job.done.completeError(e);
+            }
+          } else {
+            final report = await _buildReport(tag, dumpClassic: dumpClassic);
+            // Tag yang sama masih menempel: jangan tampilkan/bunyi berulang.
+            final fresh = tag.id != lastUid ||
+                now.difference(lastAt) > const Duration(seconds: 5);
+            if (fresh && _autoOn) {
+              _feedback();
+              latest.value = report;
+            }
+          }
           lastUid = tag.id;
           lastAt = now;
-          if (fresh && _autoOn) {
-            _feedback();
-            onTag(report);
-          }
         } finally {
           await FlutterNfcKit.finish();
         }
@@ -176,7 +197,25 @@ class NfcService {
     String prompt,
     Future<T> Function(NFCTag tag) action,
   ) async {
-    await stopAuto();
+    if (_autoOn) {
+      // Reader mode sudah menyala: daftarkan operasi, tag berikutnya dipakai.
+      if (_pending != null) {
+        throw NfcException('Masih ada operasi lain yang menunggu tag.');
+      }
+      final job = _Job((tag) async => await action(tag));
+      _pending = job;
+      try {
+        final r = await job.done.future.timeout(
+          const Duration(seconds: 30),
+          onTimeout: () =>
+              throw NfcException('Waktu habis: tidak ada tag yang didekatkan.'),
+        );
+        return r as T;
+      } finally {
+        if (identical(_pending, job)) _pending = null;
+      }
+    }
+
     await _ensureAvailable();
     final tag = await FlutterNfcKit.poll(
       timeout: const Duration(seconds: 30),

@@ -6,86 +6,57 @@ import '../nfc_service.dart';
 import '../report.dart';
 
 class ReadPage extends StatefulWidget {
-  const ReadPage({super.key, this.active = true});
-
-  /// True bila tab Baca sedang terlihat. Scan otomatis hanya jalan saat itu.
-  final bool active;
+  const ReadPage({super.key});
 
   @override
   State<ReadPage> createState() => _ReadPageState();
 }
 
-class _ReadPageState extends State<ReadPage> with WidgetsBindingObserver {
-  TagReport? _report;
+class _ReadPageState extends State<ReadPage> {
+  TagReport? _report = NfcService.latest.value;
   String? _error;
-  String _nfcStatus = '';
+  String _nfcStatus = NfcService.status.value;
   bool _busy = false;
-  bool _foreground = true;
-  bool _dumpClassic = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _syncAuto();
-  }
-
-  @override
-  void didUpdateWidget(ReadPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active) _syncAuto();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
-    _syncAuto();
+    NfcService.latest.addListener(_onLatest);
+    NfcService.status.addListener(_onStatus);
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    NfcService.stopAuto();
+    NfcService.latest.removeListener(_onLatest);
+    NfcService.status.removeListener(_onStatus);
     super.dispose();
   }
 
-  /// Nyalakan scan otomatis hanya saat tab terlihat, app di depan, dan tidak
-  /// ada operasi manual yang berjalan. Selain itu hentikan.
-  void _syncAuto() {
-    if (widget.active && _foreground && !_busy) {
-      NfcService.startAuto(
-        dumpClassic: _dumpClassic,
-        onTag: (r) {
-          if (!mounted) return;
-          setState(() {
-            _report = r;
-            _error = null;
-          });
-        },
-        onStatus: (s) {
-          if (mounted) setState(() => _nfcStatus = s);
-        },
-      );
-    } else {
-      NfcService.stopAuto();
-    }
+  void _onLatest() {
+    if (!mounted) return;
+    setState(() {
+      _report = NfcService.latest.value;
+      _error = null;
+    });
   }
 
+  void _onStatus() {
+    if (mounted) setState(() => _nfcStatus = NfcService.status.value);
+  }
+
+  /// Hanya dipakai di iOS (Android membaca otomatis).
   Future<void> _scan() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final r = await NfcService.read(dumpClassic: _dumpClassic);
+      final r = await NfcService.read(dumpClassic: NfcService.dumpClassic);
       if (mounted) setState(() => _report = r);
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-        _syncAuto();
-      }
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -126,23 +97,18 @@ class _ReadPageState extends State<ReadPage> with WidgetsBindingObserver {
             padding: EdgeInsets.only(bottom: 12),
             child: Text('Dekatkan tag ke belakang HP, terbaca otomatis.'),
           ),
-        FilledButton.icon(
-          onPressed: _busy ? null : _scan,
-          icon: const Icon(Icons.nfc),
-          label: Text(_busy
-              ? 'Menunggu tag...'
-              : (NfcService.autoScanSupported ? 'Scan manual' : 'Scan tag')),
-        ),
+        if (!NfcService.autoScanSupported)
+          FilledButton.icon(
+            onPressed: _busy ? null : _scan,
+            icon: const Icon(Icons.nfc),
+            label: Text(_busy ? 'Menunggu tag...' : 'Scan tag'),
+          ),
         if (NfcService.supportsMifareClassic)
           SwitchListTile(
             title: const Text('Dump MIFARE Classic (key default)'),
             subtitle: const Text('Hanya Android'),
-            value: _dumpClassic,
-            onChanged: (v) async {
-              setState(() => _dumpClassic = v);
-              await NfcService.stopAuto();
-              _syncAuto();
-            },
+            value: NfcService.dumpClassic,
+            onChanged: (v) => setState(() => NfcService.dumpClassic = v),
           ),
         if (_error != null)
           Padding(
