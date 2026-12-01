@@ -1,0 +1,21 @@
+name: electron_nfc_kit
+description: Electron NFC Kit - baca, tulis, dan kelola tag NFC (Android dan iOS).
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_nfc_kit: ^3.6.2
+  ndef: any # versi dipilih otomatis agar cocok dengan flutter_nfc_kit
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

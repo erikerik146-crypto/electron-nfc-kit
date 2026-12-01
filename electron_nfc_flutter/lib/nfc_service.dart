@@ -1,0 +1,421 @@
+import 'dart:io' show Platform;
+import 'dart:typed_data';
+
+import 'package:flutter_nfc_kit/flutter_nfc_kit.dart';
+import 'package:ndef/ndef.dart' as ndef;
+
+import 'builders.dart';
+import 'report.dart';
+import 'type2.dart';
+
+class NfcException implements Exception {
+  NfcException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+enum WriteMode {
+  /// Coba cara standar platform dulu, lalu raw Type 2 bila gagal.
+  auto,
+
+  /// Langsung tulis halaman demi halaman (untuk chip non-NXP yang menolak cara standar).
+  raw,
+}
+
+const String appVersion = 'Electron NFC Kit (Flutter) v1.0.0';
+
+class TagReport {
+  TagReport(
+    this.tag,
+    this.records, {
+    this.dump,
+    this.chip,
+    this.config,
+    this.counter,
+    this.ndefUsed,
+  });
+
+  final NFCTag tag;
+  final List<ndef.NDEFRecord> records;
+  final List<String>? dump;
+  final ChipInfo? chip;
+  final ConfigState? config;
+  final int? counter;
+  final int? ndefUsed;
+
+  String toText() => buildScanReport(
+        standard: tag.standard,
+        uidHex: tag.id,
+        atqaHex: tag.atqa,
+        sakHex: tag.sak,
+        chip: chip,
+        config: config,
+        ndefUsed: ndefUsed,
+        ndefCapacity: tag.ndefCapacity,
+        writable: tag.ndefWritable,
+        counter: counter,
+        footer:
+            '${DateTime.now().toString().substring(0, 19)} - $appVersion',
+      );
+}
+
+/// Pembungkus di atas flutter_nfc_kit. Satu fungsi publik = satu sesi NFC.
+class NfcService {
+  static bool get supportsMifareClassic => Platform.isAndroid;
+
+  // ---------------------------------------------------------------- dasar
+
+  static Future<void> _ensureAvailable() async {
+    final a = await FlutterNfcKit.nfcAvailability;
+    if (a == NFCAvailability.not_supported) {
+      throw NfcException('Perangkat ini tidak punya NFC.');
+    }
+    if (a == NFCAvailability.disabled) {
+      throw NfcException('NFC mati. Aktifkan NFC di Pengaturan.');
+    }
+  }
+
+  static Future<T> _session<T>(
+    String prompt,
+    Future<T> Function(NFCTag tag) action,
+  ) async {
+    await _ensureAvailable();
+    final tag = await FlutterNfcKit.poll(
+      timeout: const Duration(seconds: 30),
+      iosAlertMessage: prompt,
+    );
+    try {
+      final result = await action(tag);
+      await FlutterNfcKit.finish(iosAlertMessage: 'Selesai');
+      return result;
+    } catch (e) {
+      await FlutterNfcKit.finish(iosErrorMessage: 'Gagal');
+      rethrow;
+    }
+  }
+
+  // ------------------------------------------------- perintah Type 2 mentah
+
+  static Future<Uint8List> _tx(List<int> cmd) async {
+    final resp = await FlutterNfcKit.transceive(toHex(cmd));
+    final s = resp.toString();
+    return s.isEmpty ? Uint8List(0) : parseHex(s);
+  }
+
+  /// READ (0x30): 16 byte = 4 halaman mulai dari [page].
+  static Future<Uint8List> _readPages(int page) async {
+    final r = await _tx([0x30, page]);
+    if (r.length < 16) {
+      throw NfcException('Halaman $page tidak bisa dibaca (proteksi baca?).');
+    }
+    return r;
+  }
+
+  /// WRITE (0xA2). Tag yang menolak (NAK) menyebabkan error; kita juga
+  /// verifikasi dengan membaca balik karena sebagian plugin tidak melaporkan ACK.
+  static Future<void> _writePage(int page, List<int> data,
+      {bool verify = true}) async {
+    Object? err;
+    try {
+      await _tx([0xA2, page, ...data]);
+    } catch (e) {
+      err = e;
+    }
+    if (!verify) return;
+    final back = await _readPages(page);
+    for (var i = 0; i < 4; i++) {
+      if (back[i] != data[i]) {
+        throw NfcException(
+            'Halaman $page gagal ditulis${err == null ? '' : ' ($err)'}. '
+            'Tag mungkin terproteksi password.');
+      }
+    }
+  }
+
+  /// PWD_AUTH (0x1B). Mengembalikan PACK bila berhasil, null bila ditolak.
+  static Future<List<int>?> _auth(List<int> pwd) async {
+    try {
+      final r = await _tx([0x1B, ...pwd]);
+      return r.length >= 2 ? r.sublist(0, 2) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<ChipInfo?> _chipInfo() async {
+    try {
+      return ChipInfo.tryParse(await _tx([0x60]));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Type2Layout> _layoutOrThrow() async {
+    final layout = (await _chipInfo())?.layout;
+    if (layout == null) {
+      throw NfcException(
+          'Chip bukan NTAG213/215/216 atau GET_VERSION tidak dijawab. '
+          'Fitur ini dibatalkan agar tag tidak rusak.');
+    }
+    return layout;
+  }
+
+  static String _hexList(List<int> b) => toHex(b);
+
+  // ------------------------------------------------------------------ baca
+
+  static Future<TagReport> read({bool dumpClassic = false}) =>
+      _session('Dekatkan ke tag NFC', (tag) async {
+        var records = <ndef.NDEFRecord>[];
+        if (tag.ndefAvailable == true) {
+          records = await FlutterNfcKit.readNDEFRecords();
+        }
+        final nonEmpty = records
+            .where((r) => r.tnf != ndef.TypeNameFormat.empty)
+            .toList();
+        final used =
+            nonEmpty.isEmpty ? 0 : ndef.encodeNdefMessage(nonEmpty).length;
+
+        ChipInfo? chip;
+        ConfigState? config;
+        int? counter;
+        final sak = int.tryParse(tag.sak ?? '', radix: 16);
+        if (sak == 0 || tag.type == NFCTagType.mifare_ultralight) {
+          chip = await _chipInfo();
+          final layout = chip?.layout;
+          if (layout != null) {
+            try {
+              config =
+                  ConfigState.fromRead(await _readPages(layout.cfg0Page));
+              if (config.counterEnabled) {
+                final c = await _tx([0x39, 0x02]);
+                if (c.length >= 3) counter = c[0] | (c[1] << 8) | (c[2] << 16);
+              }
+            } catch (_) {
+              // halaman konfigurasi terproteksi baca; biarkan kosong
+            }
+          }
+        }
+
+        List<String>? dump;
+        if (dumpClassic &&
+            supportsMifareClassic &&
+            tag.type == NFCTagType.mifare_classic) {
+          dump = await _dumpClassic();
+        }
+        return TagReport(tag, records,
+            dump: dump,
+            chip: chip,
+            config: config,
+            counter: counter,
+            ndefUsed: used);
+      });
+
+  /// MIFARE Classic hanya bisa di Android (iOS tidak membukanya).
+  static Future<List<String>> _dumpClassic() async {
+    final lines = <String>[];
+    for (var s = 0; s < 16; s++) {
+      final ok =
+          await FlutterNfcKit.authenticateSector(s, keyA: 'FFFFFFFFFFFF');
+      if (!ok) {
+        lines.add('Sektor $s: terkunci (key default salah)');
+        continue;
+      }
+      for (var b = 0; b < 4; b++) {
+        final block = s * 4 + b;
+        final data = await FlutterNfcKit.readBlock(block);
+        lines.add('Blok ${block.toString().padLeft(2)}: ${toHex(data)}');
+      }
+    }
+    return lines;
+  }
+
+  // ----------------------------------------------------------------- tulis
+
+  /// Tulis NDEF. Mengembalikan keterangan cara yang berhasil dipakai.
+  static Future<String> writeNdef(
+    List<ndef.NDEFRecord> records, {
+    String? password,
+    WriteMode mode = WriteMode.auto,
+  }) =>
+      _session('Dekatkan ke tag untuk menulis', (tag) async {
+        Object? nativeError;
+        // Dengan password, langsung raw: autentikasi hanya berlaku di koneksi ini.
+        if (mode == WriteMode.auto && (password == null || password.isEmpty)) {
+          try {
+            if (tag.ndefAvailable == true && tag.ndefWritable == false) {
+              throw NfcException('Tag read-only.');
+            }
+            await FlutterNfcKit.writeNDEFRecords(records);
+            return 'Berhasil ditulis (cara standar).';
+          } catch (e) {
+            nativeError = e;
+          }
+        }
+        try {
+          return await _writeRaw(records, password: password);
+        } catch (e) {
+          if (nativeError != null) {
+            throw NfcException('Cara standar gagal ($nativeError). '
+                'Mode raw juga gagal: $e');
+          }
+          rethrow;
+        }
+      });
+
+  static Future<String> _writeRaw(List<ndef.NDEFRecord> records,
+      {String? password}) async {
+    final layout = await _layoutOrThrow();
+    var note = '';
+
+    final hasPassword = password != null && password.isNotEmpty;
+    if (hasPassword) {
+      if (await _auth(passwordBytes(password)) == null) {
+        throw NfcException('Password ditolak tag. Scan ulang lalu coba lagi.');
+      }
+      note = ', terautentikasi dengan password Anda';
+    } else {
+      final cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+      if (cfg.protectionActive(layout)) {
+        if (await _auth(kDefaultPassword) == null) {
+          throw NfcException(
+              'Tag terproteksi (AUTH0=${hex2(cfg.auth0)}) dan password default '
+              '(FFFFFFFF) ditolak. Isi kolom password tag, lalu scan ulang.');
+        }
+        note = ', terautentikasi dengan password default FFFFFFFF';
+      }
+    }
+
+    final message = ndef.encodeNdefMessage(records);
+    final Uint8List data;
+    try {
+      data = buildType2Data(message, layout);
+    } on FormatException catch (e) {
+      throw NfcException(e.message);
+    }
+
+    final cc = await _readPages(3);
+    if (cc[0] != 0xE1) {
+      await _writePage(3, buildCapabilityContainer(layout));
+    }
+
+    final pages = splitPages(data);
+    for (var i = 0; i < pages.length; i++) {
+      await _writePage(4 + i, pages[i]);
+    }
+    return 'Berhasil ditulis (mode raw Type 2$note).';
+  }
+
+  static Future<String> erase({String? password}) => writeNdef(
+        [ndef.NDEFRecord(tnf: ndef.TypeNameFormat.empty)],
+        password: password,
+      );
+
+  // -------------------------------------------------------------- password
+
+  /// Diagnosa: apakah tag terproteksi dan apakah password default FFFFFFFF diterima.
+  static Future<String> diagnoseProtection() =>
+      _session('Dekatkan ke tag', (tag) async {
+        final layout = await _layoutOrThrow();
+        final cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+        final b = StringBuffer()
+          ..writeln('Chip: ${layout.name}')
+          ..writeln('AUTH0: ${hex2(cfg.auth0)}  ACCESS: ${hex2(cfg.access)}')
+          ..writeln(cfg.protectionActive(layout)
+              ? 'Proteksi tulis AKTIF mulai halaman ${cfg.auth0}'
+                  '${cfg.readProtected ? ' (baca juga dilindungi)' : ''}.'
+              : 'Proteksi password tidak aktif.')
+          ..writeln('Batas percobaan salah (AUTHLIM): ${cfg.authLimit == 0 ? 'tanpa batas' : cfg.authLimit}')
+          ..writeln(cfg.configLocked ? 'Konfigurasi TERKUNCI permanen.' : '');
+        final pack = await _auth(kDefaultPassword);
+        b.write(pack == null
+            ? 'Password default FFFFFFFF: ditolak.'
+            : 'Password default FFFFFFFF: DITERIMA (PACK ${_hexList(pack)}).');
+        return b.toString().trim();
+      });
+
+  /// Pasang password. PWD dan PACK ditulis dulu dan diuji lewat PWD_AUTH;
+  /// proteksi baru diaktifkan hanya jika uji itu lolos (mencegah tag terkunci
+  /// pada chip klon yang tata letak konfigurasinya berbeda).
+  static Future<String> setPassword(
+    String password, {
+    bool protectRead = false,
+    String? currentPassword,
+  }) =>
+      _session('Dekatkan ke tag untuk memasang password', (tag) async {
+        final newPwd = passwordBytes(password);
+        final layout = await _layoutOrThrow();
+        var cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+        if (cfg.configLocked) {
+          throw NfcException(
+              'Konfigurasi tag sudah dikunci permanen (CFGLCK). Tidak bisa diubah.');
+        }
+        if (cfg.protectionActive(layout)) {
+          final cur = (currentPassword == null || currentPassword.isEmpty)
+              ? kDefaultPassword
+              : passwordBytes(currentPassword);
+          if (await _auth(cur) == null) {
+            throw NfcException(
+                'Tag sudah terproteksi dan password saat ini ditolak. '
+                'Isi "Password saat ini", lalu scan ulang.');
+          }
+          cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+        }
+
+        await _writePage(layout.pwdPage, newPwd, verify: false);
+        await _writePage(layout.packPage, kDefaultPack, verify: false);
+
+        final pack = await _auth(newPwd);
+        if (pack == null || pack[0] != kDefaultPack[0] || pack[1] != kDefaultPack[1]) {
+          throw NfcException(
+              'Uji password gagal, proteksi TIDAK diaktifkan. Chip ini mungkin '
+              'tidak mendukung PWD_AUTH standar NTAG. Tag aman dan tetap bisa ditulis.');
+        }
+
+        await _writePage(
+            layout.cfg1Page, cfg1WithProtection(cfg, readToo: protectRead));
+        await _writePage(layout.cfg0Page, cfg0WithAuth0(cfg, 0x04));
+        return 'Password terpasang. Menulis di tag sekarang butuh password'
+            '${protectRead ? ' (membaca juga)' : ''}. PACK: ${_hexList(kDefaultPack.sublist(0, 2))}.';
+      });
+
+  static Future<String> removePassword(String currentPassword) =>
+      _session('Dekatkan ke tag untuk menghapus password', (tag) async {
+        final layout = await _layoutOrThrow();
+        final pwd = currentPassword.isEmpty
+            ? kDefaultPassword
+            : passwordBytes(currentPassword);
+        if (await _auth(pwd) == null) {
+          throw NfcException('Password ditolak. Scan ulang lalu coba lagi.');
+        }
+        final cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+        if (cfg.configLocked) {
+          throw NfcException('Konfigurasi tag terkunci permanen.');
+        }
+        await _writePage(layout.cfg0Page, cfg0WithAuth0(cfg, kAuth0Disabled));
+        await _writePage(layout.cfg1Page,
+            [cfg.access & 0x38, cfg.cfg1[1], cfg.cfg1[2], cfg.cfg1[3]]);
+        await _writePage(layout.pwdPage, kDefaultPassword, verify: false);
+        await _writePage(layout.packPage, const [0, 0, 0, 0], verify: false);
+        return 'Password dihapus. Tag kembali bisa ditulis tanpa password.';
+      });
+
+  // --------------------------------------------------------------- mentah
+
+  /// Kirim perintah hex satu per satu, kembalikan "perintah -> respons".
+  static Future<List<String>> sendRaw(List<String> hexCommands) =>
+      _session('Dekatkan ke tag', (tag) async {
+        final out = <String>[];
+        for (final cmd in hexCommands) {
+          final clean = toHex(parseHex(cmd));
+          try {
+            final resp = await FlutterNfcKit.transceive(clean);
+            out.add('$clean -> $resp');
+          } catch (e) {
+            out.add('$clean -> ERROR $e');
+          }
+        }
+        return out;
+      });
+}
