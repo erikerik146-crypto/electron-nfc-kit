@@ -148,7 +148,7 @@ class NfcService {
         }
         _setStatus('');
         final tag = await FlutterNfcKit.poll(
-          timeout: const Duration(seconds: 2),
+          timeout: const Duration(seconds: 5),
           androidReaderModeFlags: _noSoundFlag,
         );
         final now = DateTime.now();
@@ -179,7 +179,7 @@ class NfcService {
         } finally {
           await FlutterNfcKit.finish();
         }
-        await Future<void>.delayed(const Duration(milliseconds: 800));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
       } catch (_) {
         // Timeout 2 detik tanpa tag adalah hal normal; ulangi.
         try {
@@ -528,6 +528,42 @@ class NfcService {
           }
         }
         return b.toString().trimRight();
+      });
+
+  /// Diagnosa kenapa tulis ditolak: baca lock bit, CC, konfigurasi, lalu coba
+  /// menulis ulang isi halaman 4 yang sama (tidak mengubah data tag).
+  static Future<String> diagnoseWrite() =>
+      _session('Dekatkan ke tag', (tag) async {
+        final b = StringBuffer();
+        final info = await _chipInfo();
+        b.writeln('GET_VERSION: '
+            '${info == null ? 'tidak dijawab' : formatHexSpaced(toHex(info.raw))}');
+        final head = await _readPages(0); // halaman 0-3
+        b.writeln('Halaman 0-3: ${formatHexSpaced(toHex(head.sublist(0, 16)))}');
+        final lock0 = head[10];
+        final lock1 = head[11];
+        b.writeln('Lock statik: ${hex2(lock0)} ${hex2(lock1)}'
+            '${(lock0 & 0x10) != 0 ? ' -> halaman 4 TERKUNCI (bit L4)' : ' -> halaman 4 tidak terkunci'}');
+        b.writeln('CC: ${formatHexSpaced(toHex(head.sublist(12, 16)))}');
+        final layout = info?.layout;
+        if (layout != null) {
+          try {
+            final cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
+            b.writeln('AUTH0: ${hex2(cfg.auth0)}  ACCESS: ${hex2(cfg.access)}');
+          } catch (e) {
+            b.writeln('Konfigurasi tidak terbaca: $e');
+          }
+        }
+        final same = (await _readPages(4)).sublist(0, 4);
+        b.writeln('Halaman 4: ${formatHexSpaced(toHex(same))}');
+        try {
+          final r = await _tx([0xA2, 4, ...same]);
+          b.write('Tes tulis halaman 4 (isi yang sama): DITERIMA '
+              '(respons ${r.isEmpty ? 'kosong' : toHex(r)}).');
+        } catch (e) {
+          b.write('Tes tulis halaman 4 (isi yang sama): DITOLAK ($e).');
+        }
+        return b.toString();
       });
 
   // -------------------------------------------------------------- password

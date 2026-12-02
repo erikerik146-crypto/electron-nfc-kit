@@ -33,6 +33,60 @@ def patch_android():
             p.write_text(n)
 
 
+MAIN_ACTIVITY = """package {package}
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.nfc.NfcAdapter
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+
+/**
+ * Foreground dispatch: selama app di depan, tag yang di-tap di sela-sela
+ * reader mode (jeda antar polling) diterima app ini. Tanpa ini Android
+ * menampilkan notifikasi sistem "NFC tag terdeteksi / Baca tag".
+ */
+class MainActivity : FlutterActivity() {{
+    private var nfcAdapter: NfcAdapter? = null
+
+    override fun onResume() {{
+        super.onResume()
+        val adapter = NfcAdapter.getDefaultAdapter(this)
+        nfcAdapter = adapter
+        if (adapter == null) return
+        val intent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pending = PendingIntent.getActivity(this, 0, intent, flags)
+        try {{
+            adapter.enableForegroundDispatch(this, pending, null, null)
+        }} catch (_: Exception) {{
+        }}
+    }}
+
+    override fun onPause() {{
+        try {{
+            nfcAdapter?.disableForegroundDispatch(this)
+        }} catch (_: Exception) {{
+        }}
+        super.onPause()
+    }}
+}}
+"""
+
+
+def patch_main_activity():
+    files = glob.glob("android/app/src/main/**/MainActivity.kt", recursive=True)
+    if not files:
+        print("PERINGATAN: MainActivity.kt tidak ditemukan; foreground dispatch dilewati.")
+        return
+    f = pathlib.Path(files[0])
+    m = re.search(r"^package\s+([\w.]+)", f.read_text(), re.M)
+    if not m:
+        print("PERINGATAN: baris package tidak ditemukan di MainActivity.kt.")
+        return
+    f.write_text(MAIN_ACTIVITY.format(package=m.group(1)))
+
+
 ENTITLEMENTS = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -84,5 +138,6 @@ if __name__ == "__main__":
     if default_test.exists():
         default_test.unlink()
     patch_android()
+    patch_main_activity()
     patch_ios()
     print("Konfigurasi NFC untuk Android dan iOS sudah diterapkan.")

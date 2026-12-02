@@ -178,6 +178,12 @@ class _ToolsPageState extends State<ToolsPage> {
           icon: const Icon(Icons.memory),
           label: const Text('Dump memori (hex)'),
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _run(NfcService.diagnoseWrite),
+          icon: const Icon(Icons.bug_report_outlined),
+          label: const Text('Diagnosa tulis'),
+        ),
         const SizedBox(height: 24),
         Text('Perintah lanjutan (hex)', style: t),
         const SizedBox(height: 4),
