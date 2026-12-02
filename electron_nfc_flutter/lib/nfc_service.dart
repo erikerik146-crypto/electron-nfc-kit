@@ -121,6 +121,9 @@ class NfcService {
   /// Baca agar hasil tulis dan hasil baca ada di satu halaman. Kosong saat tag baru terbaca.
   static final ValueNotifier<String> notice = ValueNotifier('');
 
+  /// Naik 1 setiap penulisan/penghapusan berhasil (memicu animasi centang).
+  static final ValueNotifier<int> successTick = ValueNotifier(0);
+
   /// Aktifkan dump MIFARE Classic pada pembacaan otomatis.
   static bool dumpClassic = false;
 
@@ -427,6 +430,7 @@ class NfcService {
   /// Setelah tulis berhasil: baca ulang tag di sesi yang sama dan tampilkan di tab Baca.
   static Future<void> _publish(NFCTag tag, String note) async {
     notice.value = note;
+    successTick.value++;
     try {
       latest.value = await _buildReport(tag);
     } catch (_) {

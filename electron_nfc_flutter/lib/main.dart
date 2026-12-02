@@ -1,11 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'nfc_service.dart';
 import 'pages/read_page.dart';
 import 'pages/tools_page.dart';
 import 'pages/write_page.dart';
+import 'widgets/success_check.dart';
 
-void main() => runApp(const ElectronNfcApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  _hideNavBar();
+  runApp(const ElectronNfcApp());
+}
+
+/// Sembunyikan bilah navigasi sistem (tombol back/home); geser dari bawah untuk memunculkan.
+void _hideNavBar() {
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+      overlays: [SystemUiOverlay.top]);
+}
 
 class ElectronNfcApp extends StatelessWidget {
   const ElectronNfcApp({super.key});
@@ -43,12 +55,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     NfcService.latest.addListener(_onTag);
+    NfcService.successTick.addListener(_onSuccess);
     NfcService.startAuto();
   }
 
   @override
   void dispose() {
     NfcService.latest.removeListener(_onTag);
+    NfcService.successTick.removeListener(_onSuccess);
     WidgetsBinding.instance.removeObserver(this);
     NfcService.stopAuto();
     super.dispose();
@@ -60,9 +74,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (mounted && _index != 0) setState(() => _index = 0);
   }
 
+  void _onSuccess() {
+    if (!mounted) return;
+    showSuccessAnimation(context, 'Berhasil');
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _hideNavBar();
       NfcService.startAuto();
     } else if (state == AppLifecycleState.paused) {
       NfcService.stopAuto();
