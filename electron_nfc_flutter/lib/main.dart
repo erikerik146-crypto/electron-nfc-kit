@@ -71,7 +71,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Tombol back sistem: dari Tulis/Lainnya kembali ke Baca, baru keluar dari Baca.
+    return PopScope(
+      canPop: _index == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _index = 0);
+      },
+      child: Scaffold(
       appBar: AppBar(title: const Text('Electron NFC Kit')),
       body: IndexedStack(
         index: _index,
@@ -86,6 +92,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           NavigationDestination(icon: Icon(Icons.build), label: 'Lainnya'),
         ],
       ),
-    );
+    ));
   }
 }

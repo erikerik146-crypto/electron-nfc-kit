@@ -84,3 +84,52 @@ String buildScanReport({
     ..write(footer);
   return b.toString();
 }
+
+
+enum BadgeTone { good, warn, bad, info }
+
+class TagBadge {
+  const TagBadge(this.label, this.tone);
+  final String label;
+  final BadgeTone tone;
+}
+
+/// Jenis NFC Forum dari teknologi tag. Null bila tidak bisa dipastikan.
+String? nfcForumType({
+  required String tagType,
+  required String standard,
+  ChipInfo? chip,
+}) {
+  final t = tagType.toLowerCase();
+  final s = standard.toLowerCase();
+  if (chip?.layout != null || t.contains('ultralight')) {
+    return 'NFC Forum Type 2';
+  }
+  if (t.contains('iso7816') || t.contains('desfire') || s.contains('14443-4')) {
+    return 'NFC Forum Type 4';
+  }
+  if (t.contains('15693') || s.contains('15693')) return 'NFC Forum Type 5';
+  if (s.contains('18092') || s.contains('felica')) return 'NFC Forum Type 3';
+  if (t.contains('classic')) return 'MIFARE Classic';
+  return null;
+}
+
+/// Indikator ringkas di kartu hasil baca (Writable, Password, NFC Forum Type ...).
+List<TagBadge> buildBadges({
+  bool? writable,
+  bool passwordActive = false,
+  bool readProtected = false,
+  String? forumType,
+  bool counterOn = false,
+  bool? nxp,
+}) =>
+    [
+      if (writable == true) const TagBadge('Writable', BadgeTone.good),
+      if (writable == false) const TagBadge('Read-only', BadgeTone.bad),
+      if (passwordActive)
+        TagBadge(readProtected ? 'Password (baca+tulis)' : 'Password',
+            BadgeTone.warn),
+      if (forumType != null) TagBadge(forumType, BadgeTone.info),
+      if (counterOn) const TagBadge('Counter', BadgeTone.info),
+      if (nxp == false) const TagBadge('Non-NXP', BadgeTone.info),
+    ];

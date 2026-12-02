@@ -73,6 +73,14 @@ String buildUrl(String prefix, String input) {
   return '$prefix$v';
 }
 
+/// Tautan profil media sosial: [base] + nama pengguna tanpa "@" dan spasi.
+String buildSocialUrl(String base, String user) =>
+    '$base${user.trim().replaceFirst(RegExp(r'^@+'), '')}';
+
+/// Halaman aplikasi di Play Store (seperti rekaman "Aplikasi" di NFC Tools).
+String buildMarketUri(String packageName) =>
+    'market://details?id=${packageName.trim()}';
+
 String buildSmsUri(String number, {String body = ''}) =>
     'sms:$number${body.isEmpty ? '' : '?body=${Uri.encodeComponent(body)}'}';
 

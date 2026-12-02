@@ -62,6 +62,26 @@ class TagReport {
   final int? counter;
   final int? ndefUsed;
 
+  String get tagTypeName => tag.type.toString().split('.').last;
+
+  String? get forumType =>
+      nfcForumType(tagType: tagTypeName, standard: tag.standard, chip: chip);
+
+  bool get passwordActive {
+    final l = chip?.layout;
+    final c = config;
+    return l != null && c != null && c.protectionActive(l);
+  }
+
+  List<TagBadge> get badges => buildBadges(
+        writable: tag.ndefWritable,
+        passwordActive: passwordActive,
+        readProtected: config?.readProtected ?? false,
+        forumType: forumType,
+        counterOn: config?.counterEnabled ?? false,
+        nxp: chip?.isNxp,
+      );
+
   String toText() => buildScanReport(
         standard: tag.standard,
         uidHex: tag.id,
@@ -96,6 +116,10 @@ class NfcService {
 
   /// Pesan status (mis. "NFC mati"). Kosong bila siap.
   static final ValueNotifier<String> status = ValueNotifier('');
+
+  /// Pesan hasil operasi terakhir (mis. "Berhasil ditulis"), ditampilkan di tab
+  /// Baca agar hasil tulis dan hasil baca ada di satu halaman. Kosong saat tag baru terbaca.
+  static final ValueNotifier<String> notice = ValueNotifier('');
 
   /// Aktifkan dump MIFARE Classic pada pembacaan otomatis.
   static bool dumpClassic = false;
@@ -171,6 +195,7 @@ class NfcService {
                 now.difference(lastAt) > const Duration(seconds: 5);
             if (fresh && _autoOn) {
               _feedback();
+              notice.value = '';
               latest.value = report;
             }
           }
@@ -392,9 +417,22 @@ class NfcService {
   }) =>
       _session('Dekatkan ke tag untuk menulis', (tag) async {
         final pwd = (password == null || password.isEmpty) ? null : password;
-        return _writeMessage(tag, records, ndef.encodeNdefMessage(records),
+        final note = await _writeMessage(
+            tag, records, ndef.encodeNdefMessage(records),
             password: pwd, mode: mode);
+        await _publish(tag, note);
+        return note;
       });
+
+  /// Setelah tulis berhasil: baca ulang tag di sesi yang sama dan tampilkan di tab Baca.
+  static Future<void> _publish(NFCTag tag, String note) async {
+    notice.value = note;
+    try {
+      latest.value = await _buildReport(tag);
+    } catch (_) {
+      // tag mungkin tidak bisa dibaca ulang; pesan sukses tetap tampil
+    }
+  }
 
   static Future<void> _writeStandard(
       NFCTag tag, List<ndef.NDEFRecord> records) async {
@@ -495,14 +533,18 @@ class NfcService {
   static Future<String> erase({String? password, bool wipe = false}) =>
       _session(
         wipe ? 'Dekatkan ke tag untuk format' : 'Dekatkan ke tag untuk menghapus',
-        (tag) => _writeMessage(
-          tag,
-          [ndef.NDEFRecord(tnf: ndef.TypeNameFormat.empty)],
-          const [],
-          password: (password == null || password.isEmpty) ? null : password,
-          mode: WriteMode.auto,
-          wipe: wipe,
-        ),
+        (tag) async {
+          final note = await _writeMessage(
+            tag,
+            [ndef.NDEFRecord(tnf: ndef.TypeNameFormat.empty)],
+            const [],
+            password: (password == null || password.isEmpty) ? null : password,
+            mode: WriteMode.auto,
+            wipe: wipe,
+          );
+          await _publish(tag, note);
+          return note;
+        },
       );
 
   /// Dump halaman memori NTAG21x (hex).
