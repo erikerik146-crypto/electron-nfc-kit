@@ -28,6 +28,8 @@ jobs:
       - name: Terapkan konfigurasi NFC
         run: python3 tools/apply_platform_config.py
       - run: flutter pub get
+      - name: Buat ikon aplikasi dari logo
+        run: dart run flutter_launcher_icons
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - name: Build APK release per-ABI (kecil)
@@ -50,5 +52,7 @@ jobs:
       - name: Terapkan konfigurasi NFC
         run: python3 tools/apply_platform_config.py
       - run: flutter pub get
+      - name: Buat ikon aplikasi dari logo
+        run: dart run flutter_launcher_icons
       - name: Build iOS tanpa signing (cek kompilasi saja)
         run: flutter build ios --no-codesign --debug
