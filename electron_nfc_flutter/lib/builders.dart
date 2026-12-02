@@ -65,6 +65,14 @@ String buildGeoUri(String lat, String lon, {String label = ''}) {
   return 'geo:$lat,$lon?q=$lat,$lon$l';
 }
 
+/// Gabungkan protokol pilihan dengan alamat, seperti kolom URL di NFC Tools.
+/// Jika pengguna sudah mengetik skema lengkap ("https://..."), dipakai apa adanya.
+String buildUrl(String prefix, String input) {
+  final v = input.trim();
+  if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(v)) return v;
+  return '$prefix$v';
+}
+
 String buildSmsUri(String number, {String body = ''}) =>
     'sms:$number${body.isEmpty ? '' : '?body=${Uri.encodeComponent(body)}'}';
 

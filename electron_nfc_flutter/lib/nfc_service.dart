@@ -25,11 +25,20 @@ class NfcException implements Exception {
 }
 
 enum WriteMode {
-  /// Coba cara standar platform dulu, lalu raw Type 2 bila gagal.
+  /// Android: raw Type 2 dulu bila chip NTAG21x, lalu cara standar.
+  /// iOS: cara standar (Core NFC) dulu, lalu raw.
   auto,
 
-  /// Langsung tulis halaman demi halaman (untuk chip non-NXP yang menolak cara standar).
+  /// Tulis halaman demi halaman lewat perintah WRITE (0xA2).
   raw,
+
+  /// Hanya cara standar platform (Android Ndef / iOS Core NFC), seperti aplikasi biasa.
+  standard,
+}
+
+/// Chip bukan keluarga NTAG213/215/216, jadi mode raw tidak berlaku.
+class _NotType2 implements Exception {
+  const _NotType2();
 }
 
 const String appVersion = 'Electron NFC Kit (Flutter) v1.0.0';
@@ -266,7 +275,7 @@ class NfcService {
       if (back[i] != data[i]) {
         throw NfcException(
             'Halaman $page gagal ditulis${err == null ? '' : ' ($err)'}. '
-            'Tag mungkin terproteksi password.');
+            'Jika tag berpassword, isi kolom password lalu tap ulang.');
       }
     }
   }
@@ -382,54 +391,81 @@ class NfcService {
     WriteMode mode = WriteMode.auto,
   }) =>
       _session('Dekatkan ke tag untuk menulis', (tag) async {
-        Object? nativeError;
-        // Dengan password, langsung raw: autentikasi hanya berlaku di koneksi ini.
-        if (mode == WriteMode.auto && (password == null || password.isEmpty)) {
-          try {
-            if (tag.ndefAvailable == true && tag.ndefWritable == false) {
-              throw NfcException('Tag read-only.');
-            }
-            await FlutterNfcKit.writeNDEFRecords(records);
-            return 'Berhasil ditulis (cara standar).';
-          } catch (e) {
-            nativeError = e;
-          }
-        }
-        try {
-          return await _writeRaw(records, password: password);
-        } catch (e) {
-          if (nativeError != null) {
-            throw NfcException('Cara standar gagal ($nativeError). '
-                'Mode raw juga gagal: $e');
-          }
-          rethrow;
-        }
+        final pwd = (password == null || password.isEmpty) ? null : password;
+        return _writeMessage(tag, records, ndef.encodeNdefMessage(records),
+            password: pwd, mode: mode);
       });
 
-  static Future<String> _writeRaw(List<ndef.NDEFRecord> records,
-      {String? password}) async {
-    final layout = await _layoutOrThrow();
-    var note = '';
+  static Future<void> _writeStandard(
+      NFCTag tag, List<ndef.NDEFRecord> records) async {
+    if (tag.ndefAvailable == true && tag.ndefWritable == false) {
+      throw NfcException('Tag read-only.');
+    }
+    await FlutterNfcKit.writeNDEFRecords(records);
+  }
 
-    final hasPassword = password != null && password.isNotEmpty;
-    if (hasPassword) {
-      if (await _auth(passwordBytes(password)) == null) {
-        throw NfcException('Password ditolak tag. Scan ulang lalu coba lagi.');
-      }
-      note = ', terautentikasi dengan password Anda';
-    } else {
-      final cfg = ConfigState.fromRead(await _readPages(layout.cfg0Page));
-      if (cfg.protectionActive(layout)) {
-        if (await _auth(kDefaultPassword) == null) {
-          throw NfcException(
-              'Tag terproteksi (AUTH0=${hex2(cfg.auth0)}) dan password default '
-              '(FFFFFFFF) ditolak. Isi kolom password tag, lalu scan ulang.');
-        }
-        note = ', terautentikasi dengan password default FFFFFFFF';
-      }
+  static Future<String> _writeMessage(
+    NFCTag tag,
+    List<ndef.NDEFRecord> records,
+    List<int> message, {
+    String? password,
+    required WriteMode mode,
+    bool wipe = false,
+  }) async {
+    const noType2 = 'Chip bukan NTAG213/215/216 atau GET_VERSION tidak dijawab, '
+        'jadi mode raw tidak bisa dipakai.';
+
+    if (mode == WriteMode.standard) {
+      await _writeStandard(tag, records);
+      return 'Berhasil ditulis (cara standar platform).';
     }
 
-    final message = ndef.encodeNdefMessage(records);
+    // Raw lebih dulu: di Android, bila password dipakai, atau bila dipilih.
+    // Satu kegagalan di tengah penulisan bisa membuat koneksi tag putus,
+    // jadi kegagalan raw yang nyata tidak dilanjutkan ke cara lain.
+    if (mode == WriteMode.raw || password != null || Platform.isAndroid) {
+      try {
+        return await _writeRaw(message, password: password, wipe: wipe);
+      } on _NotType2 {
+        if (mode == WriteMode.raw || password != null) {
+          throw NfcException(noType2);
+        }
+      }
+      await _writeStandard(tag, records);
+      return 'Berhasil ditulis (cara standar platform).';
+    }
+
+    // iOS otomatis: Core NFC dulu, raw sebagai cadangan.
+    try {
+      await _writeStandard(tag, records);
+      return 'Berhasil ditulis (cara standar iOS).';
+    } catch (e) {
+      try {
+        return await _writeRaw(message, wipe: wipe);
+      } on _NotType2 {
+        throw NfcException('Cara standar gagal ($e).');
+      } catch (e2) {
+        throw NfcException('Cara standar gagal ($e). Mode raw juga gagal: $e2');
+      }
+    }
+  }
+
+  /// Tulis TLV NDEF langsung ke halaman memori NTAG21x. Tidak menolak tag
+  /// hanya karena AUTH0 terisi: sebagian chip klon (termasuk EL-N213) memuat
+  /// AUTH0=0x04 tetapi tetap menerima tulis tanpa password.
+  static Future<String> _writeRaw(List<int> message,
+      {String? password, bool wipe = false}) async {
+    final layout = (await _chipInfo())?.layout;
+    if (layout == null) throw const _NotType2();
+
+    var note = '';
+    if (password != null && password.isNotEmpty) {
+      if (await _auth(passwordBytes(password)) == null) {
+        throw NfcException('Password ditolak tag. Tap ulang lalu coba lagi.');
+      }
+      note = ', terautentikasi';
+    }
+
     final Uint8List data;
     try {
       data = buildType2Data(message, layout);
@@ -446,13 +482,53 @@ class NfcService {
     for (var i = 0; i < pages.length; i++) {
       await _writePage(4 + i, pages[i]);
     }
+    if (wipe) {
+      final last = 3 + layout.userBytes ~/ 4;
+      for (var p = 4 + pages.length; p <= last; p++) {
+        await _writePage(p, const [0, 0, 0, 0], verify: false);
+      }
+    }
     return 'Berhasil ditulis (mode raw Type 2$note).';
   }
 
-  static Future<String> erase({String? password}) => writeNdef(
-        [ndef.NDEFRecord(tnf: ndef.TypeNameFormat.empty)],
-        password: password,
+  /// Kosongkan pesan NDEF (TLV kosong). Dengan [wipe] seluruh area data dinolkan (Format).
+  static Future<String> erase({String? password, bool wipe = false}) =>
+      _session(
+        wipe ? 'Dekatkan ke tag untuk format' : 'Dekatkan ke tag untuk menghapus',
+        (tag) => _writeMessage(
+          tag,
+          [ndef.NDEFRecord(tnf: ndef.TypeNameFormat.empty)],
+          const [],
+          password: (password == null || password.isEmpty) ? null : password,
+          mode: WriteMode.auto,
+          wipe: wipe,
+        ),
       );
+
+  /// Dump halaman memori NTAG21x (hex).
+  static Future<String> dumpMemory() =>
+      _session('Dekatkan ke tag', (tag) async {
+        final layout = (await _chipInfo())?.layout;
+        if (layout == null) {
+          throw NfcException('Dump memori hanya untuk NTAG213/215/216.');
+        }
+        final b = StringBuffer();
+        for (var p = 0; p < layout.totalPages; p += 4) {
+          try {
+            final r = await _readPages(p);
+            for (var i = 0; i < 4 && p + i < layout.totalPages; i++) {
+              final n = (p + i).toRadixString(16).padLeft(2, '0').toUpperCase();
+              b.writeln(
+                  '$n: ${formatHexSpaced(toHex(r.sublist(i * 4, i * 4 + 4)))}');
+            }
+          } catch (_) {
+            b.writeln('Mulai halaman 0x${p.toRadixString(16)}: tidak terbaca '
+                '(proteksi baca?).');
+            break;
+          }
+        }
+        return b.toString().trimRight();
+      });
 
   // -------------------------------------------------------------- password
 

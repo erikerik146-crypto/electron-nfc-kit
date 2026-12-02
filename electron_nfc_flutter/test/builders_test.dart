@@ -40,6 +40,16 @@ void main() {
     });
   });
 
+  group('buildUrl', () {
+    test('menambahkan protokol pilihan', () {
+      expect(buildUrl('https://', 'electron.id'), 'https://electron.id');
+      expect(buildUrl('http://www.', ' electron.id/a '), 'http://www.electron.id/a');
+    });
+    test('skema yang sudah diketik dipertahankan', () {
+      expect(buildUrl('https://', 'http://electron.id'), 'http://electron.id');
+    });
+  });
+
   group('hex', () {
     test('parse dengan spasi dan titik dua', () {
       expect(parseHex('30 04'), [0x30, 0x04]);

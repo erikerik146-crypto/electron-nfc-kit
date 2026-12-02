@@ -21,13 +21,18 @@ Plugin NFC: [`flutter_nfc_kit`](https://pub.dev/packages/flutter_nfc_kit).
 Belum ada (tahap berikutnya): lock tag permanen, verifikasi tanda tangan NXP, MIFARE Ultralight EV1
 (UL11/UL21), riwayat scan, impor/ekspor.
 
+## Struktur menu (mengikuti NFC Tools)
+- **Baca:** info tag, identifikasi chip, record NDEF. Android membaca otomatis saat tag di-tap.
+- **Tulis:** daftar record (Teks, URL dengan pilihan protokol, URI kustom, telepon, SMS, email, lokasi, Wi-Fi, vCard, MIME), lalu satu tombol Tulis.
+- **Lainnya:** password, hapus, format, dump memori, perintah lanjutan. (Kunci permanen dan salin tag belum ada.)
+
 ## Catatan chip non-NXP
 - Fitur raw dan password hanya aktif bila GET_VERSION menunjukkan keluarga NTAG213/215/216
   (tipe produk 0x04, storage 0x0F/0x11/0x13). Selain itu fitur dibatalkan agar tag tidak rusak.
 - Pemasangan password menulis PWD dan PACK lebih dulu, menguji PWD_AUTH, dan baru mengaktifkan
   proteksi bila uji lolos. Chip klon yang tata letak konfigurasinya beda akan berhenti di tahap uji.
-- Contoh scan EL-N213 menunjukkan AUTH0=0x04 (proteksi tulis aktif sejak awal, default NXP 0xFF).
-  Tombol "Cek proteksi dan tes password default" di tab Alat membuktikan hal ini di perangkat.
+- Chip EL-N213 melaporkan AUTH0=0x04 tetapi tetap menerima tulis tanpa password (terbukti dengan aplikasi Electron NFC Kit v10).
+  Karena itu penulisan tidak lagi ditolak hanya karena AUTH0 terisi; password dipakai bila Anda mengisinya.
 
 ## Cara menjalankan di lokal
 ```bash

@@ -83,7 +83,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.nfc), label: 'Baca'),
           NavigationDestination(icon: Icon(Icons.edit), label: 'Tulis'),
-          NavigationDestination(icon: Icon(Icons.build), label: 'Alat'),
+          NavigationDestination(icon: Icon(Icons.build), label: 'Lainnya'),
         ],
       ),
     );

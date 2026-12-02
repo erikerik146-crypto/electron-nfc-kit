@@ -152,8 +152,34 @@ class _ToolsPageState extends State<ToolsPage> {
           icon: const Icon(Icons.delete_outline),
           label: const Text('Kosongkan tag NDEF'),
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _busy
+              ? null
+              : () async {
+                  if (await _confirm(
+                      'Format tag?',
+                      'Seluruh area data tag dinolkan dan disiapkan sebagai NDEF kosong.',
+                      'Format')) {
+                    await _run(() => NfcService.erase(
+                          password: _curPwd.text.isEmpty ? null : _curPwd.text,
+                          wipe: true,
+                        ));
+                  }
+                },
+          icon: const Icon(Icons.cleaning_services_outlined),
+          label: const Text('Format tag'),
+        ),
         const SizedBox(height: 24),
-        Text('Perintah mentah (hex)', style: t),
+        Text('Memori', style: t),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _run(NfcService.dumpMemory),
+          icon: const Icon(Icons.memory),
+          label: const Text('Dump memori (hex)'),
+        ),
+        const SizedBox(height: 24),
+        Text('Perintah lanjutan (hex)', style: t),
         const SizedBox(height: 4),
         const Text(
           'Satu perintah per baris. Contoh NTAG: 60 = GET_VERSION, '
