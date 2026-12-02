@@ -23,18 +23,19 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Buat platform android/ios
+      - name: Buat platform android/ios (belum ada di repo)
         run: flutter create --org id.electron --project-name electron_nfc_kit --platforms=android,ios .
       - name: Terapkan konfigurasi NFC
         run: python3 tools/apply_platform_config.py
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
-      - run: flutter build apk --debug
+      - name: Build APK release per-ABI (kecil)
+        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols
       - uses: actions/upload-artifact@v4
         with:
-          name: electron-nfc-kit-debug-apk
-          path: electron_nfc_flutter/build/app/outputs/flutter-apk/app-debug.apk
+          name: electron-nfc-kit-apk
+          path: electron_nfc_flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
   ios:
     runs-on: macos-latest
@@ -44,10 +45,10 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Buat platform android/ios
+      - name: Buat platform android/ios (belum ada di repo)
         run: flutter create --org id.electron --project-name electron_nfc_kit --platforms=android,ios .
       - name: Terapkan konfigurasi NFC
         run: python3 tools/apply_platform_config.py
       - run: flutter pub get
-      - name: Build iOS tanpa signing
+      - name: Build iOS tanpa signing (cek kompilasi saja)
         run: flutter build ios --no-codesign --debug
