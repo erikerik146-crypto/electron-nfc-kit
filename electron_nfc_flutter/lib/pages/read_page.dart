@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../builders.dart';
 import '../nfc_service.dart';
+import '../widgets/nfc_pulse.dart';
 import '../report.dart';
 
 /// Satu halaman untuk membaca dan hasil penulisan: tag yang di-tap langsung
@@ -121,12 +122,23 @@ class _ReadPageState extends State<ReadPage> {
           ),
         if (r == null)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 48),
+            padding: const EdgeInsets.symmetric(vertical: 40),
             child: Column(children: [
-              Icon(Icons.nfc, size: 64, color: scheme.outline),
-              const SizedBox(height: 12),
-              const Text('Dekatkan tag ke belakang HP.',
-                  textAlign: TextAlign.center),
+              const NfcPulse(),
+              const SizedBox(height: 16),
+              Text('Dekatkan tag ke belakang HP',
+                  style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text('Terbaca otomatis, tanpa tombol.',
+                  style: TextStyle(color: scheme.outline)),
+              const SizedBox(height: 28),
+              Opacity(
+                opacity: 0.9,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset('assets/logo.png', height: 72),
+                ),
+              ),
             ]),
           )
         else ...[

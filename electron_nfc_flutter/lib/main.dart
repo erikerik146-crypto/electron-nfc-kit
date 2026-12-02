@@ -27,18 +27,41 @@ class ElectronNfcApp extends StatelessWidget {
     return MaterialApp(
       title: 'Electron NFC Kit',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1565C0),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1565C0),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
       home: const HomeShell(),
     );
   }
+}
+
+const _brand = Color(0xFFF8941D); // oranye logo Electron
+
+ThemeData _theme(Brightness b) {
+  final scheme = ColorScheme.fromSeed(seedColor: _brand, brightness: b);
+  return ThemeData(
+    colorScheme: scheme,
+    useMaterial3: true,
+    appBarTheme: AppBarTheme(
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      centerTitle: false,
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+    ),
+  );
 }
 
 class HomeShell extends StatefulWidget {
@@ -98,7 +121,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         if (!didPop) setState(() => _index = 0);
       },
       child: Scaffold(
-      appBar: AppBar(title: const Text('Electron NFC Kit')),
+      appBar: AppBar(
+        titleSpacing: 16,
+        title: Row(children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.asset('assets/mark.png', height: 34, width: 34),
+          ),
+          const SizedBox(width: 12),
+          const Text('Electron NFC Kit',
+              style: TextStyle(fontWeight: FontWeight.w700)),
+        ]),
+      ),
       body: IndexedStack(
         index: _index,
         children: const [ReadPage(), WritePage(), ToolsPage()],
